@@ -18,6 +18,7 @@ llm = ChatOpenAI(temperature=0.8 , model = model)
 
 
 
+
 @tool
 def get_ip() -> dict:
     """Get country, city, timezone, latitude, nd longitude of the current public IP using ipinfo.io"""
@@ -54,6 +55,9 @@ def get_time_local(timezone):
 
 
 
+
+
+
 @tool
 def scrape_news(rss_url: str, max_items: int = 5):
     """Fetch latest headlines via RSS and return title/link/summary."""
@@ -77,14 +81,11 @@ def scrape_news(rss_url: str, max_items: int = 5):
         link = (item.findtext("link") or "").strip()
         desc = (item.findtext("description") or "").strip()
         
-        # Skip items without description
         if not desc:
             continue
             
         news.append({"heading": title, "link": link, "body": desc})
         
-    # print(f"Scraped {len(news)} news items.")
-    # print(news)
 
     return news
     
@@ -92,8 +93,9 @@ def scrape_news(rss_url: str, max_items: int = 5):
     
     
     
-#this will take country name as input and return the name, type, rss, language, priority of all newspaper for that country from source.json
 def get_newspapers_by_country(country_name: str):
+    
+   
     
     with open("source.json", "r", encoding= "utf-8") as f:
         sources = json.load(f)
@@ -109,20 +111,76 @@ def get_newspapers_by_country(country_name: str):
 
 
 def clean_text(text):
-    text = re.sub(r'<[^>]+>', '', text)     # Remove HTML tags
-    text = re.sub(r'\s+', ' ', text)         # Replace multiple spaces with one
+    text = re.sub(r'<[^>]+>', '', text)     
+    text = re.sub(r'\s+', ' ', text)         
     return text.strip()
 
 
     
+def remove_same_url_news(news_list):
+    """Remove duplicate news items by comparing links."""
+    unique_news = []
     
+    for article in news_list:
+        link = article.get("link")
+        
+        is_duplicate = False
+        for existing_article in unique_news:
+            if existing_article.get("link") == link:
+                is_duplicate = True
+                break
+        
+        if not is_duplicate:
+            unique_news.append(article)
     
+    return unique_news
+
+
+
+
+
+
+def dedupe_fuzzy_title(news_list, threshold=70):
+    """Remove duplicate news items by comparing titles using fuzzy matching."""
+    from rapidfuzz import fuzz
+    
+    unique_news = []
+    
+    for article in news_list:
+        title = article.get("heading", "").lower().strip()
+        
+        is_duplicate = False
+        
+        
+        for existing_article in unique_news:
+            existing_title = existing_article.get("heading", "").lower().strip()
+            
+            ratio1 = fuzz.token_sort_ratio(title, existing_title)
+            ratio2 = fuzz.token_set_ratio(title, existing_title)  # Ignores extra words
+            ratio3 = fuzz.partial_ratio(title, existing_title)     # Substring matching
+            
+            if ratio1 >= threshold or ratio2 >= threshold or ratio3 >= 85:
+                is_duplicate = True
+                break
+        
+        if not is_duplicate:
+            unique_news.append(article)
+    
+    return unique_news
+
+
+
+
+
+
+
+
 
 
 def main():
     
     
-    ip_data  = get_ip.invoke({})
+    ip_data  = get_ip.func() 
     
     
     country = ip_data.get("country")
@@ -132,7 +190,7 @@ def main():
     longitude = ip_data.get("longitude")
     
     
-    hr, minute = get_time_local.invoke({"timezone" : timezone})
+    hr, minute = get_time_local.func(timezone)
     
     
     print(f"Country: {country}, City: {city}, Timezone: {timezone}, Latitude: {latiitude}, Longitude: {longitude}")
@@ -141,40 +199,62 @@ def main():
     
     newspapers = get_newspapers_by_country(country)
     
+    all_news = []
+    
+    
     for paper in newspapers:
-        name = paper.get("name")
-        rss_url = paper.get("rss")
-        if not rss_url:
-            continue
         
-        print(f"\n=== {name} ===")  
-        news = scrape_news.invoke({"rss_url": rss_url, "max_items": 10})
         
-        news = [
-            {
-                "heading": n["heading"],
-                "link": n["link"],
-                "body": clean_text(n["body"])
-            }
-            for n in news
-        ]
-        
-        if not news:
-            print("No articles with descriptions available.")
-            continue
-        
-        for i, n in enumerate(news[:5], 1):
-            print(f"\n{i}) {n['heading']}\n   {n['link']}\n   {n['body'][:140]}...")
+            name = paper.get("name")
+            rss_url = paper.get("rss")
+            priority = paper.get("priority", 0)
+            
+            news = scrape_news.func(rss_url, 5)  
+            
+            for n in news:
+                
+                
+                
+                
+                all_news.append({
+                    "heading": n["heading"],
+                    "link": n["link"],
+                    "body": clean_text(n["body"]),
+                    "source": name,
+                    "priority": priority
+                })
+                
+                
+                
+    print(f"\nTotal news items collected: {len(all_news)}")
     
     
     
-    #below peice is doing what:? Ans: 
-    # for np in newspapers:
-    #     news = scrape_news.invoke({"max_items": 3})
-    #     print (f"\n\nNews from {np['name']} ({np['rss']}):")
-    #     for i, index in enumerate(news, 3):
-    #         print(f"\n{i}  {index['heading']}\n   {index['link']}\n   {index['body'][:140]}...")
     
+    all_news = remove_same_url_news(all_news)
+    
+    print(f"Total unique news items: {len(all_news)}")
+    
+    
+    
+    
+    all_news = dedupe_fuzzy_title(all_news, threshold=75)
+    
+    print(f"Total deduped news items after fuzzy title check: {len(all_news)}")
+    
+    
+    
+    
+    print("\n<<=== VigoNews ===>>\n")
+    for i, article in enumerate(all_news, 1):
+        print(f"{i}) [{article['source']}] {article['heading']}")
+        print(f"   {article['link']}")
+        print(f"   {article['body'][:140]}...")
+        print(f"   Priority: {article['priority']}\n")
+    
+    
+
+
 
 
 if __name__ == "__main__":
